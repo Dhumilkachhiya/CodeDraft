@@ -12,6 +12,10 @@ const CODE_TEMPLATES = {
   javascript: `// Write your solution here\nfunction solve(input) {\n  \n}`,
   python: `# Write your solution here\ndef solve(stdin_str):\n    pass`,
   cpp: `#include <iostream>\nusing namespace std;\n\nint main() {\n    // Write your solution here\n    return 0;\n}`,
+  java: `import java.io.*;\nimport java.util.*;\n\npublic class Main {\n    public static void main(String[] args) throws IOException {\n        // Write your solution here\n    }\n}`,
+  go: `package main\n\nimport "fmt"\n\nfunc main() {\n    // Write your solution here\n}`,
+  rust: `use std::io;\n\nfn main() {\n    // Write your solution here\n}`,
+  c: `#include <stdio.h>\n\nint main() {\n    // Write your solution here\n    return 0;\n}`,
 };
 
 function BattleArena() {
@@ -35,12 +39,13 @@ function BattleArena() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [battleFinishedState, setBattleFinishedState] = useState(null);
 
-  const [hasVoted, setHasVoted] = useState(null);
-  const [votePercentages, setVotePercentages] = useState({});
-  const [totalVotes, setTotalVotes] = useState(0);
-
   const lastTypingEmit = useRef(0);
   const typingTimeoutRefs = useRef({});
+  const isRemoteChange = useRef(false);
+  const [teammateTyping, setTeammateTyping] = useState(false);
+  const teammateTypingTimeoutRef = useRef(null);
+  const [userRating, setUserRating] = useState(0);
+  const [hasRated, setHasRated] = useState(false);
 
   useEffect(() => {
     const fetchRoom = async () => {
@@ -94,22 +99,31 @@ function BattleArena() {
     });
 
     socket.on("battle:submitResult", ({ success, results }) => {
+      toast.dismiss("submit-toast");
       setIsSubmitting(false);
+      setConsoleTab("results");
       if (!success) {
         toast.error("Hidden test case checks failed! Keep optimizing.");
         setRunResults(results);
-        setConsoleTab("results");
       }
     });
 
     socket.on("battle:finished", ({ winnerId, eloChanges }) => {
+      toast.dismiss("submit-toast");
       setIsSubmitting(false);
       setBattleFinishedState({ winnerId, eloChanges });
     });
 
-    socket.on("spectator:voteUpdate", ({ percentages, totalVotes }) => {
-      setVotePercentages(percentages);
-      setTotalVotes(totalVotes);
+    socket.on("battle:codeSync", ({ sourceCode: remoteCode }) => {
+      isRemoteChange.current = true;
+      setSourceCode(remoteCode);
+      setTeammateTyping(true);
+      if (teammateTypingTimeoutRef.current) {
+        clearTimeout(teammateTypingTimeoutRef.current);
+      }
+      teammateTypingTimeoutRef.current = setTimeout(() => {
+        setTeammateTyping(false);
+      }, 1500);
     });
 
     socket.on("error", ({ message }) => {
@@ -122,10 +136,11 @@ function BattleArena() {
       socket.off("battle:typing");
       socket.off("battle:submitResult");
       socket.off("battle:finished");
-      socket.off("spectator:voteUpdate");
+      socket.off("battle:codeSync");
       socket.off("error");
 
       Object.values(typingTimeoutRefs.current).forEach((t) => clearTimeout(t));
+      if (teammateTypingTimeoutRef.current) clearTimeout(teammateTypingTimeoutRef.current);
     };
   }, [socket, room, roomId, navigate, user._id]);
 
@@ -164,10 +179,17 @@ function BattleArena() {
 
   const handleEditorChange = (val) => {
     setSourceCode(val);
+    if (isRemoteChange.current) {
+      isRemoteChange.current = false;
+      return;
+    }
     const now = Date.now();
     if (socket && now - lastTypingEmit.current > 1000) {
       lastTypingEmit.current = now;
       socket.emit("battle:keystroke", { roomId });
+    }
+    if (socket && room?.battleFormat === "2v2") {
+      socket.emit("battle:codeUpdate", { roomId, sourceCode: val });
     }
   };
 
@@ -217,8 +239,15 @@ function BattleArena() {
   };
 
   const handleSubmitCode = () => {
-    if (isSubmitting || !socket) return;
+    if (isSubmitting) return;
+    if (!socket) {
+      toast.error("Socket not connected. Please refresh the page.");
+      return;
+    }
     setIsSubmitting(true);
+    setRunResults(null);
+    setConsoleTab("results");
+    toast.loading("Submitting against hidden test cases...", { id: "submit-toast", duration: 30000 });
     socket.emit("battle:submit", {
       roomId,
       sourceCode,
@@ -226,11 +255,15 @@ function BattleArena() {
     });
   };
 
-  const handleVoteCast = (coderId) => {
-    if (!socket || hasVoted) return;
-    setHasVoted(coderId);
-    socket.emit("spectator:voteCast", { roomId, coderId });
-    toast.success("Prediction recorded successfully!");
+  const handleRateProblem = async (ratingVal) => {
+    try {
+      await roomAPI.rateProblem(roomId, { rating: ratingVal });
+      setUserRating(ratingVal);
+      setHasRated(true);
+      toast.success("Problem rating submitted. Thank you!");
+    } catch (err) {
+      toast.error(err.message || "Failed to submit rating");
+    }
   };
 
   if (isLoading) {
@@ -244,12 +277,16 @@ function BattleArena() {
   if (!room) return null;
 
   const isCompetitor = room.players.some((p) => p && (p._id || p) === user._id);
+
+  // Non-players cannot watch — redirect immediately
+  if (!isCompetitor) {
+    navigate("/dashboard");
+    return null;
+  }
+
   const opponentUser = room.players.find((p) => p && (p._id || p) !== user._id);
   const isWinner = battleFinishedState?.winnerId === user._id;
   const userEloChange = battleFinishedState?.eloChanges?.[user._id] || 0;
-
-  const playerA = room.players[0];
-  const playerB = room.players[1];
 
   return (
     <div className="min-h-screen flex flex-col bg-bg-primary font-sans text-text-primary overflow-hidden relative">
@@ -261,19 +298,15 @@ function BattleArena() {
                 Match Concluded
               </span>
               <div className="text-7xl mt-1">
-                {isCompetitor ? (isWinner ? "🏆" : "💀") : "📣"}
+                {isWinner ? "🏆" : "💀"}
               </div>
-              <h2 className={`text-3xl font-extrabold tracking-tight ${isCompetitor ? (isWinner ? "text-success" : "text-error") : "text-primary"}`}>
-                {isCompetitor ? (isWinner ? "Victory!" : "Defeated") : "Battle Finished!"}
+              <h2 className={`text-3xl font-extrabold tracking-tight ${isWinner ? "text-success" : "text-error"}`}>
+                {isWinner ? "Victory!" : "Defeated"}
               </h2>
               <p className="text-sm text-text-secondary">
-                {isCompetitor ? (
-                  isWinner
-                    ? "Flawless execution. You passed all hidden test cases first!"
-                    : "Opponent secured the victory. Keep refactoring and try again!"
-                ) : (
-                  `The battle has concluded. Winner: ${room.players.find(p => p._id === battleFinishedState.winnerId)?.username || "Competitor"}`
-                )}
+                {isWinner
+                  ? "Flawless execution. You passed all hidden test cases first!"
+                  : "Opponent secured the victory. Keep refactoring and try again!"}
               </p>
             </div>
 
@@ -291,6 +324,32 @@ function BattleArena() {
               </div>
             </div>
 
+            {(
+              <div className="w-full border-t border-border-default pt-4 flex flex-col items-center gap-3">
+                <span className="text-xs font-semibold text-text-secondary uppercase tracking-wider">
+                  Rate the Creator's Problem
+                </span>
+                {hasRated ? (
+                  <div className="text-xs text-success font-medium">
+                    Thank you! Your rating of {userRating} ⭐ has been registered.
+                  </div>
+                ) : (
+                  <div className="flex gap-2.5">
+                    {[1, 2, 3, 4, 5].map((star) => (
+                      <button
+                        key={star}
+                        onClick={() => handleRateProblem(star)}
+                        className="text-2xl hover:scale-125 transition-transform duration-150 cursor-pointer"
+                        type="button"
+                      >
+                        ☆
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             <Button className="w-full py-3.5 rounded-xl font-bold uppercase tracking-wider" onClick={() => navigate("/dashboard")}>
               Return to Dashboard
             </Button>
@@ -301,17 +360,12 @@ function BattleArena() {
       <header className="border-b border-border-default bg-bg-surface px-6 py-4 flex items-center justify-between z-10">
         <div className="flex items-center gap-4">
           <span className="text-xl font-extrabold tracking-tight text-primary">
-            CodeDraft <span className="text-text-muted font-normal text-xs">{isCompetitor ? "Battle Arena" : "Spectator Box"}</span>
+            CodeDraft <span className="text-text-muted font-normal text-xs">Battle Arena</span>
           </span>
           <div className="h-4 w-px bg-border-default" />
           <div className="px-3 py-1 rounded bg-bg-elevated border border-border-default text-xs font-mono">
             Room ID: {roomId}
           </div>
-          {!isCompetitor && (
-            <div className="px-2 py-0.5 rounded bg-secondary-muted border border-secondary text-[10px] font-bold text-secondary uppercase font-mono tracking-wider animate-pulse">
-              Spectator Mode
-            </div>
-          )}
         </div>
 
         <div className="flex items-center gap-6">
@@ -353,77 +407,6 @@ function BattleArena() {
               {room.problem?.allowedLanguages?.join(", ") || "javascript"}
             </p>
           </div>
-
-          {!isCompetitor && (
-            <div className="flex flex-col gap-4">
-              <h3 className="text-xs font-bold text-text-secondary uppercase tracking-wider border-b border-border-default pb-2">
-                Spectator Prediction Poll
-              </h3>
-              <Card className="p-5 bg-bg-surface border border-border-default rounded-xl flex flex-col gap-4">
-                <div className="text-xs text-text-secondary">
-                  Cast your prediction. Who will solve the problem and win the ELO stakes first?
-                </div>
-
-                <div className="flex gap-4">
-                  {playerA && (
-                    <button
-                      onClick={() => handleVoteCast(playerA._id)}
-                      disabled={hasVoted !== null}
-                      className={`flex-1 p-4 rounded-xl border flex flex-col items-center gap-1.5 transition-all duration-200 ${
-                        hasVoted === playerA._id
-                          ? "bg-primary-muted/20 border-primary"
-                          : hasVoted !== null
-                          ? "bg-bg-elevated/40 border-border-default cursor-not-allowed opacity-50"
-                          : "bg-bg-elevated border-border-default hover:border-border-hover"
-                      }`}
-                    >
-                      <span className="text-xs font-bold text-text-primary">{playerA.username}</span>
-                      <span className="text-[10px] text-text-secondary font-mono">ELO: {playerA.eloRating}</span>
-                    </button>
-                  )}
-
-                  {playerB && (
-                    <button
-                      onClick={() => handleVoteCast(playerB._id)}
-                      disabled={hasVoted !== null}
-                      className={`flex-1 p-4 rounded-xl border flex flex-col items-center gap-1.5 transition-all duration-200 ${
-                        hasVoted === playerB._id
-                          ? "bg-secondary-muted/20 border-secondary"
-                          : hasVoted !== null
-                          ? "bg-bg-elevated/40 border-border-default cursor-not-allowed opacity-50"
-                          : "bg-bg-elevated border-border-default hover:border-border-hover"
-                      }`}
-                    >
-                      <span className="text-xs font-bold text-text-primary">{playerB.username}</span>
-                      <span className="text-[10px] text-text-secondary font-mono">ELO: {playerB.eloRating}</span>
-                    </button>
-                  )}
-                </div>
-
-                {totalVotes > 0 && (
-                  <div className="flex flex-col gap-1.5 font-mono text-[10px] mt-1 text-text-secondary">
-                    <div className="flex justify-between font-bold">
-                      <span>{playerA?.username}: {votePercentages[playerA?._id] || 0}%</span>
-                      <span>{playerB?.username}: {votePercentages[playerB?._id] || 0}%</span>
-                    </div>
-                    <div className="w-full h-2.5 bg-bg-elevated rounded-full overflow-hidden border border-border-default flex">
-                      <div
-                        className="h-full bg-gradient-to-r from-primary to-primary-hover transition-all duration-300"
-                        style={{ width: `${votePercentages[playerA?._id] || 0}%` }}
-                      />
-                      <div
-                        className="h-full bg-gradient-to-r from-secondary to-secondary-muted transition-all duration-300"
-                        style={{ width: `${votePercentages[playerB?._id] || 0}%` }}
-                      />
-                    </div>
-                    <div className="text-[9px] text-text-muted text-right">
-                      Total Predictions Cast: {totalVotes}
-                    </div>
-                  </div>
-                )}
-              </Card>
-            </div>
-          )}
 
           {isCompetitor && opponentUser && (
             <Card className="flex flex-col gap-3 p-4 bg-bg-surface border border-border-default rounded-xl">
@@ -471,61 +454,6 @@ function BattleArena() {
                 </div>
               </div>
             </Card>
-          )}
-
-          {!isCompetitor && (
-            <div className="flex flex-col gap-4">
-              <h3 className="text-xs font-bold text-text-secondary uppercase tracking-wider border-b border-border-default pb-2">
-                Live Competitors Telemetry
-              </h3>
-              <div className="flex flex-col gap-4">
-                {room.players.map((plyr, idx) => (
-                  <Card key={plyr._id || idx} className="flex flex-col gap-3 p-4 bg-bg-surface border border-border-default rounded-xl">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-3">
-                        <div className="w-8 h-8 rounded-full bg-primary-muted border border-primary flex items-center justify-center font-mono font-bold text-xs text-primary">
-                          {plyr.avatar || plyr.username.slice(0, 2).toUpperCase()}
-                        </div>
-                        <div>
-                          <h4 className="text-sm font-bold text-text-primary">{plyr.username}</h4>
-                          <span className="text-[10px] text-text-muted font-mono uppercase">
-                            ELO: {plyr.eloRating} | {plyr.college || "Independent Coder"}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-1.5">
-                        <span className={`w-2 h-2 rounded-full ${coderTypingState[plyr._id] ? "bg-success animate-ping" : "bg-text-muted"}`} />
-                        <span className={`text-[10px] uppercase font-mono ${coderTypingState[plyr._id] ? "text-success font-bold" : "text-text-muted"}`}>
-                          {coderTypingState[plyr._id] ? "Active Coding..." : "Idle"}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-col gap-1 mt-1">
-                      <div className="flex items-center justify-between text-[10px] font-mono text-text-secondary">
-                        <span>Examples Passed:</span>
-                        <span className="font-bold">
-                          {playerProgress[plyr._id] ? `${playerProgress[plyr._id].passedCount} / ${playerProgress[plyr._id].totalCount}` : `0 / ${room.problem?.visibleExamples?.length || 0}`}
-                        </span>
-                      </div>
-                      <div className="w-full h-1.5 bg-bg-elevated rounded-full overflow-hidden border border-border-default">
-                        <div
-                          className="h-full bg-gradient-to-r from-primary to-secondary transition-all duration-300"
-                          style={{
-                            width: `${
-                              playerProgress[plyr._id]
-                                ? (playerProgress[plyr._id].passedCount / playerProgress[plyr._id].totalCount) * 100
-                                : 0
-                            }%`,
-                          }}
-                        />
-                      </div>
-                    </div>
-                  </Card>
-                ))}
-              </div>
-            </div>
           )}
 
           <Card className="flex flex-col gap-4 p-5 bg-bg-surface border border-border-default rounded-xl">
@@ -593,6 +521,11 @@ function BattleArena() {
                       </option>
                     )) || <option value="javascript">javascript</option>}
                   </select>
+                  {teammateTyping && (
+                    <span className="text-xs text-success animate-pulse font-medium">
+                      ⚡ Teammate is typing...
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2">
@@ -650,8 +583,22 @@ function BattleArena() {
                       <Button size="sm" onClick={handleRunCode} disabled={isRunning || isSubmitting}>
                         {isRunning ? "Executing Run..." : "Run Example Tests"}
                       </Button>
-                      <Button size="sm" onClick={handleSubmitCode} disabled={isRunning || isSubmitting}>
-                        {isSubmitting ? "Compiling Submission..." : "Submit Answer"}
+                      <Button
+                        size="sm"
+                        onClick={handleSubmitCode}
+                        disabled={isRunning || isSubmitting}
+                        style={{
+                          background: isSubmitting ? undefined : "linear-gradient(135deg, #6366f1, #818cf8)",
+                          color: "#fff",
+                          fontWeight: 700,
+                        }}
+                      >
+                        {isSubmitting ? (
+                          <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                            <span style={{ width: 10, height: 10, border: "2px solid rgba(255,255,255,0.3)", borderTopColor: "#fff", borderRadius: "50%", display: "inline-block", animation: "spin 0.8s linear infinite" }} />
+                            Submitting...
+                          </span>
+                        ) : "🚀 Submit Answer"}
                       </Button>
                     </div>
                   )}
@@ -740,30 +687,7 @@ function BattleArena() {
               </div>
             </>
           ) : (
-            <div className="flex-1 flex flex-col items-center justify-center p-8 bg-bg-surface border-l border-border-default text-center gap-6">
-              <div className="text-5xl animate-bounce">📣</div>
-              <div className="flex flex-col gap-2">
-                <h3 className="text-xl font-bold tracking-tight">Spectator Broadcast Center</h3>
-                <p className="text-sm text-text-secondary max-w-sm">
-                  You are inside the spectator box watching the battle unfold in real time. Use the telemetry widgets on the left to track coding progress.
-                </p>
-              </div>
-
-              <div className="flex flex-col gap-3 max-w-sm w-full bg-bg-elevated/40 border border-border-default rounded-xl p-5 font-mono text-xs text-text-secondary">
-                <div className="flex justify-between">
-                  <span>Match Status:</span>
-                  <span className="font-bold text-success uppercase animate-pulse">Live Duel</span>
-                </div>
-                <div className="flex justify-between border-t border-border-default pt-2.5">
-                  <span>Allowed Languages:</span>
-                  <span className="font-bold text-text-primary">JS, PY, CPP</span>
-                </div>
-                <div className="flex justify-between border-t border-border-default pt-2.5">
-                  <span>Battle Format:</span>
-                  <span className="font-bold text-secondary uppercase">{room.battleFormat || "1v1"}</span>
-                </div>
-              </div>
-            </div>
+          <></>
           )}
         </section>
       </main>
