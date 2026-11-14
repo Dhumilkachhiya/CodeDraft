@@ -62,7 +62,7 @@ function AICodeConverter({ isOpen, onClose, initialLanguage, initialToLanguage, 
 
   return (
     <div className="fixed inset-0 bg-black/75 backdrop-blur-sm flex justify-end z-50 animate-fade-in">
-      <div className="w-full max-w-lg bg-[#111118] border-l border-border-default h-full flex flex-col p-6 shadow-2xl animate-slide-left">
+      <div className="w-full max-w-lg bg-[#1a1030] border-l border-border-default h-full flex flex-col p-6 shadow-2xl animate-slide-left">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-border-default pb-4 mb-5">
           <div className="flex items-center gap-2">
