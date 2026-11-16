@@ -7,6 +7,7 @@ import CodeEditor from "../components/ui/CodeEditor";
 import Button from "../components/ui/Button";
 import Card from "../components/ui/Card";
 import toast from "react-hot-toast";
+import AICodeConverter from "../components/ui/AICodeConverter";
 
 const CODE_TEMPLATES = {
   javascript: `// Write your solution here\nfunction solve(input) {\n  \n}`,
@@ -46,6 +47,8 @@ function BattleArena() {
   const teammateTypingTimeoutRef = useRef(null);
   const [userRating, setUserRating] = useState(0);
   const [hasRated, setHasRated] = useState(false);
+  const [showAiHelper, setShowAiHelper] = useState(false);
+  const [mobileTab, setMobileTab] = useState("description");
 
   useEffect(() => {
     const fetchRoom = async () => {
@@ -276,6 +279,11 @@ function BattleArena() {
 
   if (!room) return null;
 
+  if (room.status !== "active" && room.status !== "finished") {
+    navigate(`/room/${roomId}`);
+    return null;
+  }
+
   const isCompetitor = room.players.some((p) => p && (p._id || p) === user._id);
 
   // Non-players cannot watch — redirect immediately
@@ -383,8 +391,24 @@ function BattleArena() {
         </div>
       </header>
 
-      <main className="flex-1 flex grid grid-cols-1 md:grid-cols-2 overflow-hidden h-[calc(100vh-68px)]">
-        <section className="flex flex-col border-r border-border-default overflow-y-auto p-6 gap-6">
+      {/* Mobile Tab Switcher */}
+      <div className="mobile-tab-switch-container">
+        <button
+          className={`mobile-tab-button ${mobileTab === "description" ? "active" : ""}`}
+          onClick={() => setMobileTab("description")}
+        >
+          Description
+        </button>
+        <button
+          className={`mobile-tab-button ${mobileTab === "workspace" ? "active" : ""}`}
+          onClick={() => setMobileTab("workspace")}
+        >
+          Workspace
+        </button>
+      </div>
+
+      <main className="flex-1 grid grid-cols-1 lg:grid-cols-2 overflow-hidden h-[calc(100vh-68px)] mobile-responsive-height">
+        <section className={`flex flex-col border-r border-border-default overflow-y-auto p-6 gap-6 ${mobileTab === "description" ? "mobile-show-pane" : "mobile-hide-pane"}`}>
           <div className="flex flex-col gap-2">
             <div className="flex items-center gap-3">
               <h1 className="text-2xl font-bold tracking-tight">
@@ -504,7 +528,7 @@ function BattleArena() {
           </div>
         </section>
 
-        <section className="flex flex-col h-full overflow-hidden">
+        <section className={`flex flex-col h-full overflow-hidden ${mobileTab === "workspace" ? "mobile-show-pane" : "mobile-hide-pane"}`}>
           {isCompetitor ? (
             <>
               <div className="flex items-center justify-between px-4 py-2 border-b border-border-default bg-bg-surface/50">
@@ -515,11 +539,11 @@ function BattleArena() {
                     onChange={(e) => handleLanguageChange(e.target.value)}
                     className="px-2.5 py-1 text-xs rounded bg-bg-elevated border border-border-default font-mono focus:outline-none cursor-pointer"
                   >
-                    {room.problem?.allowedLanguages?.map((lang) => (
+                    {Object.keys(CODE_TEMPLATES).map((lang) => (
                       <option key={lang} value={lang}>
-                        {lang}
+                        {lang === "cpp" ? "C++" : lang}
                       </option>
-                    )) || <option value="javascript">javascript</option>}
+                    ))}
                   </select>
                   {teammateTyping && (
                     <span className="text-xs text-success animate-pulse font-medium">
@@ -588,7 +612,7 @@ function BattleArena() {
                         onClick={handleSubmitCode}
                         disabled={isRunning || isSubmitting}
                         style={{
-                          background: isSubmitting ? undefined : "linear-gradient(135deg, #6366f1, #818cf8)",
+                          background: isSubmitting ? undefined : "linear-gradient(135deg, #7e5dbd, #9478cc)",
                           color: "#fff",
                           fontWeight: 700,
                         }}
@@ -691,6 +715,17 @@ function BattleArena() {
           )}
         </section>
       </main>
+
+
+      <AICodeConverter
+        isOpen={showAiHelper}
+        onClose={() => setShowAiHelper(false)}
+        initialLanguage={selectedLanguage}
+        onApplyCode={(code, lang) => {
+          setSourceCode(code);
+          setSelectedLanguage(lang);
+        }}
+      />
     </div>
   );
 }
