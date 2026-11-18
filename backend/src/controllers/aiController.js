@@ -3,14 +3,16 @@ const { sendSuccess, sendError } = require("../utils/response");
 const logger = require("../utils/logger");
 
 const callGeminiWithFallback = async (prompt, temperature = 0.15) => {
-  const apiKey = process.env.GEMINI_API_KEY || "AIzaSyAdIwmHLqkMD0CNJ4KBOuEfBtgWVi0QQ8s";
-  
-  // List of models to try in sequence
+  const apiKey = process.env.GEMINI_API_KEY;
   const models = [
-    "gemini-flash-latest",
+    "gemini-2.5-flash",
     "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
     "gemini-2.0-flash-lite",
-    "gemini-2.5-flash"
+    "gemini-1.5-flash",
+    "gemini-1.5-pro",
+    "gemini-2.5-pro",
+    "gemini-flash-latest"
   ];
 
   let lastError = null;
