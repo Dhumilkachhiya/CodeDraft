@@ -11,14 +11,54 @@ const api = axios.create({
   timeout: 15000,
 });
 
+// Token helpers (in-memory variable fallback for incognito/cross-origin)
+let inMemoryToken = null;
+
+export const setStoredToken = (token) => {
+  if (token) {
+    inMemoryToken = token;
+  }
+};
+
+export const getStoredToken = () => {
+  return inMemoryToken;
+};
+
+export const clearStoredToken = () => {
+  inMemoryToken = null;
+};
+
+// Attach Authorization header from localStorage on every request
+api.interceptors.request.use((config) => {
+  const token = getStoredToken();
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`;
+  }
+  return config;
+});
+
 api.interceptors.response.use(
   (response) => response.data,
   (error) => {
+    if (error.response && error.response.status === 401) {
+      const url = error.config?.url || "";
+      if (
+        !url.includes("/auth/login") &&
+        !url.includes("/auth/register") &&
+        !url.includes("/auth/me") &&
+        !url.includes("/auth/logout")
+      ) {
+        clearStoredToken();
+        window.location.href = "/login";
+        return new Promise(() => {}); // Prevent component-level catches and toasts
+      }
+    }
     const message =
       error.response?.data?.message || "Something went wrong. Please try again.";
     return Promise.reject(new Error(message));
   }
 );
+
 
 export const authAPI = {
   register: (data) => api.post("/auth/register", data),
@@ -54,6 +94,8 @@ export const userAPI = {
   rejectFriendRequest: (username) => api.post(`/users/friends/reject/${username}`),
   removeFriend: (username) => api.delete(`/users/friends/${username}`),
   inviteFriendToBattle: (username, data) => api.post(`/users/friends/${username}/invite`, data),
+  convertCode: (data) => api.post("/users/ai/convert", data),
+  generateSolution: (data) => api.post("/users/ai/generate-solution", data),
 };
 
 export const tournamentAPI = {
