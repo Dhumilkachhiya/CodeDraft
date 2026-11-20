@@ -1,20 +1,38 @@
 const Room = require("../models/Room");
-const Tournament = require("../models/Tournament");
 const Notification = require("../models/Notification");
 const activeRooms = require("./roomManager");
 const logger = require("../utils/logger");
 const { executeJS, executePython, executeCPP, executeC } = require("../utils/codeExecutor");
-const axios = require("axios");
+const { executeWithJudge0 } = require("../utils/judge0Executor");
 const generateRoomId = require("../utils/generateRoomId");
 
-const LANGUAGE_IDS = {
-  javascript: 63,
-  python: 71,
-  cpp: 54,
-  java: 62,
-  go: 60,
-  rust: 73,
-  c: 50,
+/**
+ * runLocally — local sandbox fallback when Judge0 is unavailable.
+ *
+ * Supported languages and their local executors:
+ *   javascript → executeJS()  (Node child process + permission sandbox)
+ *   python     → executePython() (python3 installed in Dockerfile)
+ *   cpp        → executeCPP()    (g++ installed in Dockerfile)
+ *   c          → executeC()      (gcc installed in Dockerfile)
+ *
+ * Java, Go, Rust have NO local fallback — they require heavy runtimes
+ * (JDK, Go toolchain, Rust compiler) which are not installed in the Docker image.
+ * If Judge0 goes down for those languages, we return an error to the user
+ * rather than silently marking correct submissions as failed.
+ *
+ * @param {string} language  - One of: javascript, python, cpp, c
+ * @param {string} code      - User-submitted source code
+ * @param {string} input     - stdin for the test case
+ * @returns {{ success, output, error }} — same shape as codeExecutor functions
+ */
+const runLocally = async (language, code, input) => {
+  switch (language) {
+    case "javascript": return executeJS(code, input);
+    case "python":     return executePython(code, input);
+    case "cpp":        return executeCPP(code, input);
+    case "c":          return executeC(code, input);
+    default:           return null; // language has no local runtime installed
+  }
 };
 
 const FALLBACK_CHALLENGES = {
@@ -92,6 +110,13 @@ const registerMatchHandlers = (io, socket) => {
         return socket.emit("error", { message: "This battle has already finished" });
       }
 
+      if (room.status === "active") {
+        const isCompetitor = room.players.some((p) => p.toString() === socket.userId.toString());
+        if (!isCompetitor) {
+          return socket.emit("error", { message: "You are not a registered participant in this active match." });
+        }
+      }
+
       const maxPlayers = room.battleFormat === "2v2" ? 4 : 2;
       const isAlreadyJoined = room.players.some(
         (p) => p.toString() === socket.userId.toString()
@@ -160,10 +185,19 @@ const registerMatchHandlers = (io, socket) => {
           problemB: updatedRoom.problemB,
           problem: updatedRoom.problem,
           submissions: new Map(),
+          playerCodes: new Map(),
         });
       }
 
-      activeRooms.get(roomId).players.set(socket.userId.toString(), socket.id);
+      const roomState = activeRooms.get(roomId);
+      roomState.players.set(socket.userId.toString(), socket.id);
+
+      if (updatedRoom.status === "active") {
+        const savedCode = roomState.playerCodes?.get(socket.userId.toString());
+        if (savedCode) {
+          socket.emit("battle:restoreCode", { savedCode });
+        }
+      }
 
       const joinedPlayer = updatedRoom.players.find(
         (p) => p._id.toString() === socket.userId.toString()
@@ -305,7 +339,7 @@ const registerMatchHandlers = (io, socket) => {
           // Emit customized room:ready to each player socket based on their team swap
           const socketsInRoom = await io.in(roomId).fetchSockets();
           for (const s of socketsInRoom) {
-            const isTeamA = room.teamA.some(p => p.toString() === s.userId?.toString()) || room.creatorId.toString() === s.userId?.toString();
+            const isTeamA = room.teamA.some(p => p.toString() === s.userId?.toString());
             const targetProblem = isTeamA ? room.problemB : room.problemA;
 
             s.emit("room:ready", {
@@ -394,8 +428,15 @@ const registerMatchHandlers = (io, socket) => {
       if (!roomId || typeof sourceCode !== "string") return;
       if (!activeRooms.has(roomId)) return;
       const roomState = activeRooms.get(roomId);
+      
+      // Persist the code in-memory on the server
+      if (!roomState.playerCodes) {
+        roomState.playerCodes = new Map();
+      }
+      roomState.playerCodes.set(socket.userId.toString(), sourceCode);
+
       const room = await Room.findOne({ roomId });
-      if (!room || room.battleFormat !== "2v2" || room.status !== "active") return;
+      if (!room || room.status !== "active") return;
       const userIdStr = socket.userId.toString();
       const inTeamA = room.teamA.some((id) => id.toString() === userIdStr);
       const inTeamB = room.teamB.some((id) => id.toString() === userIdStr);
@@ -427,7 +468,7 @@ const registerMatchHandlers = (io, socket) => {
         return socket.emit("error", { message: "Missing submission parameters" });
       }
 
-      const room = await Room.findOne({ roomId })
+      let room = await Room.findOne({ roomId })
         .populate("players", "username eloRating wins losses matchesPlayed")
         .populate("teamA", "username eloRating wins losses matchesPlayed eloHistory")
         .populate("teamB", "username eloRating wins losses matchesPlayed eloHistory");
@@ -444,7 +485,7 @@ const registerMatchHandlers = (io, socket) => {
         return socket.emit("error", { message: "You are not registered as a competitor in this match" });
       }
 
-      const isTeamA = room.teamA.some((p) => p._id.toString() === socket.userId.toString()) || room.creatorId.toString() === socket.userId.toString();
+      const isTeamA = room.teamA.some((p) => p._id.toString() === socket.userId.toString());
       const targetProblem = isTeamA ? room.problemB : room.problemA;
       const testCases = targetProblem.hiddenTestCases;
       const results = [];
@@ -455,70 +496,44 @@ const registerMatchHandlers = (io, socket) => {
         const input = tc.input;
         const expectedOutput = tc.expectedOutput.trim();
 
-        if (language === "javascript") {
-          const localResult = executeJS(sourceCode, input);
+        try {
+          const judgeResult = await executeWithJudge0(sourceCode, language, input);
+          const actualOutput = (judgeResult.output || "").trim();
+          const passed = judgeResult.success && actualOutput === expectedOutput;
+          if (!passed) allPassed = false;
+          results.push({ passed });
+        } catch (apiError) {
+          if (apiError.code === "UNSUPPORTED_LANGUAGE") {
+            return socket.emit("error", { message: "Unsupported programming language" });
+          }
+
+          // Judge0 failed (rate-limited, timeout, API down). Try local fallback
+          // only for runtimes installed and sandboxed on the backend host.
+          logger.error(`Judge0 API error during battle submit: ${apiError.message}`);
+
+          const localResult = await runLocally(language, sourceCode, input);
+
+          if (!localResult) {
+            return socket.emit("error", {
+              message: `Judge0 is currently unavailable and ${language} has no local fallback. Please try again in a moment or switch to JavaScript, Python, C++, or C.`,
+            });
+          }
+
+          if (
+            language === "javascript" &&
+            localResult.error &&
+            localResult.error.includes("permission sandbox")
+          ) {
+            return socket.emit("error", {
+              message: localResult.error,
+            });
+          }
+
+          logger.info(`Judge0 unavailable — fell back to local executor for language: ${language}`);
           const actualOutput = (localResult.output || "").trim();
           const passed = localResult.success && actualOutput === expectedOutput;
           if (!passed) allPassed = false;
           results.push({ passed });
-        } else {
-          const langId = LANGUAGE_IDS[language];
-          if (!langId) {
-            return socket.emit("error", { message: "Unsupported programming language" });
-          }
-          try {
-            const response = await axios.post(
-              `${process.env.JUDGE0_BASE_URL}/submissions?base64_encoded=false&wait=true`,
-              {
-                source_code: sourceCode,
-                language_id: langId,
-                stdin: input,
-              },
-              {
-                headers: {
-                  "x-rapidapi-key": process.env.JUDGE0_API_KEY,
-                  "x-rapidapi-host": "judge0-ce.p.rapidapi.com",
-                  "Content-Type": "application/json",
-                },
-                timeout: Number(process.env.JUDGE0_TIMEOUT_MS) || 15000,
-              }
-            );
-            const { stdout, status } = response.data;
-            const actualOutput = (stdout || "").trim();
-            const passed = status.id === 3 && actualOutput === expectedOutput;
-            if (!passed) allPassed = false;
-            results.push({ passed });
-          } catch (apiError) {
-            logger.error(`Judge0 API error during battle submit: ${apiError.message}`);
-            if (language === "javascript") {
-              const localResult = executeJS(sourceCode, input);
-              const actualOutput = (localResult.output || "").trim();
-              const passed = localResult.success && actualOutput === expectedOutput;
-              if (!passed) allPassed = false;
-              results.push({ passed });
-            } else if (language === "python") {
-              const localResult = executePython(sourceCode, input);
-              const actualOutput = (localResult.output || "").trim();
-              const passed = localResult.success && actualOutput === expectedOutput;
-              if (!passed) allPassed = false;
-              results.push({ passed });
-            } else if (language === "cpp") {
-              const localResult = executeCPP(sourceCode, input);
-              const actualOutput = (localResult.output || "").trim();
-              const passed = localResult.success && actualOutput === expectedOutput;
-              if (!passed) allPassed = false;
-              results.push({ passed });
-            } else if (language === "c") {
-              const localResult = executeC(sourceCode, input);
-              const actualOutput = (localResult.output || "").trim();
-              const passed = localResult.success && actualOutput === expectedOutput;
-              if (!passed) allPassed = false;
-              results.push({ passed });
-            } else {
-              allPassed = false;
-              results.push({ passed: false });
-            }
-          }
         }
       }
 
@@ -541,6 +556,28 @@ const registerMatchHandlers = (io, socket) => {
       }
 
       const winnerId = socket.userId;
+
+      // Attempt to atomically transition status to 'finished' to claim victory and prevent race conditions
+      const updatedRoom = await Room.findOneAndUpdate(
+        { roomId, status: "active" },
+        {
+          $set: {
+            status: "finished",
+            finishedAt: new Date(),
+            winnerId: winnerId,
+          }
+        },
+        { new: true }
+      )
+        .populate("players", "username eloRating wins losses matchesPlayed")
+        .populate("teamA", "username eloRating wins losses matchesPlayed eloHistory")
+        .populate("teamB", "username eloRating wins losses matchesPlayed eloHistory");
+
+      if (!updatedRoom) {
+        return socket.emit("error", { message: "This battle has already been won by someone else!" });
+      }
+
+      room = updatedRoom;
       let eloChanges = {};
 
       if (room.battleFormat === "2v2") {
@@ -632,9 +669,6 @@ const registerMatchHandlers = (io, socket) => {
         }
       }
 
-      room.status = "finished";
-      room.finishedAt = new Date();
-      room.winnerId = winnerId;
       room.eloChanges = eloChanges;
       room.eventTimeline.push({
         eventType: "submission_attempt",
@@ -650,82 +684,7 @@ const registerMatchHandlers = (io, socket) => {
       });
       await room.save();
 
-      const tournament = await Tournament.findOne({ status: "active", "rounds.matches.roomId": roomId });
-      if (tournament) {
-        const currentRound = tournament.rounds[tournament.rounds.length - 1];
-        const matchNode = currentRound.matches.find((m) => m.roomId === roomId);
-        if (matchNode) {
-          matchNode.winnerId = winnerId;
-          await tournament.save();
 
-          const allCompleted = currentRound.matches.every((m) => m.winnerId !== null);
-          if (allCompleted) {
-            const roundWinners = currentRound.matches.map((m) => m.winnerId);
-            if (roundWinners.length <= 1) {
-              tournament.status = "finished";
-              await tournament.save();
-              io.to(roomId).emit("tournament:finished", { tournamentId: tournament._id, winnerId });
-            } else {
-              const nextRoundMatches = [];
-              for (let i = 0; i < roundWinners.length; i += 2) {
-                const wA = roundWinners[i];
-                const wB = roundWinners[i + 1];
-
-                if (wA && wB) {
-                  const newRoomId = generateRoomId();
-                  const setupExpiresAt = new Date(Date.now() + 30 * 60 * 1000);
-                  const nextRoom = new Room({
-                    roomId: newRoomId,
-                    creatorId: tournament.creatorId,
-                    status: "waiting_for_players",
-                    setupExpiresAt,
-                    players: [wA, wB],
-                    battleFormat: "1v1",
-                    problem: {
-                      title: `Tournament Round ${tournament.rounds.length + 1} Duel`,
-                      statement: "Design a high-performance algorithm to calculate the nth Fibonacci number modulo 10^9 + 7.",
-                      difficulty: "hard",
-                      timeLimit: 15,
-                      allowedLanguages: ["javascript", "python", "cpp"],
-                      visibleExamples: [
-                        { input: "5", output: "5" }
-                      ],
-                      hiddenTestCases: [
-                        { input: "5", expectedOutput: "5" },
-                        { input: "10", expectedOutput: "55" },
-                        { input: "50", expectedOutput: "586268941" },
-                        { input: "100", expectedOutput: "35022162" }
-                      ]
-                    }
-                  });
-                  await nextRoom.save();
-
-                  nextRoundMatches.push({
-                    roomId: newRoomId,
-                    playerA: wA,
-                    playerB: wB,
-                    winnerId: null,
-                  });
-                } else if (wA) {
-                  nextRoundMatches.push({
-                    roomId: "",
-                    playerA: wA,
-                    playerB: null,
-                    winnerId: wA,
-                  });
-                }
-              }
-
-              tournament.rounds.push({
-                roundNumber: tournament.rounds.length + 1,
-                matches: nextRoundMatches,
-              });
-              await tournament.save();
-              io.to(roomId).emit("tournament:roundCompleted", { tournamentId: tournament._id });
-            }
-          }
-        }
-      }
 
       io.to(roomId).emit("battle:finished", {
         winnerId: winnerId.toString(),
@@ -827,6 +786,30 @@ const registerMatchHandlers = (io, socket) => {
     } catch (error) {
       logger.error(`Error in socket battle:submit: ${error.message}`);
       socket.emit("error", { message: "Internal submission compiler error occurred" });
+    }
+  });
+
+  socket.on("room:selectLanguage", async ({ roomId, language }) => {
+    try {
+      if (!roomId || !language) return;
+      const room = await Room.findOne({ roomId });
+      if (!room) return;
+
+      if (!room.playerLanguages) {
+        room.playerLanguages = new Map();
+      }
+      room.playerLanguages.set(socket.userId.toString(), language);
+      await room.save();
+
+      io.to(roomId).emit("room:languageUpdated", {
+        userId: socket.userId.toString(),
+        language,
+        playerLanguages: Object.fromEntries(room.playerLanguages),
+      });
+
+      logger.info(`User ${socket.userId} selected language ${language} in room ${roomId}`);
+    } catch (err) {
+      logger.error(`Error in socket room:selectLanguage: ${err.message}`);
     }
   });
 
