@@ -17,13 +17,27 @@ const validateEnv = () => {
     );
   }
 
-  if (process.env.JWT_SECRET.length < 32) {
-    throw new Error("JWT_SECRET must be at least 32 characters long");
-  }
+
 
   const port = parseInt(process.env.PORT, 10);
   if (isNaN(port) || port < 1 || port > 65535) {
     throw new Error("PORT must be a valid number between 1 and 65535");
+  }
+
+  if (
+    process.env.SUBMISSION_QUEUE_ENABLED === "true" &&
+    !process.env.REDIS_URL
+  ) {
+    throw new Error("REDIS_URL is required when SUBMISSION_QUEUE_ENABLED is true");
+  }
+
+  if (
+    process.env.EXECUTION_WORKER_ENABLED === "true" &&
+    process.env.SUBMISSION_QUEUE_ENABLED !== "true"
+  ) {
+    throw new Error(
+      "SUBMISSION_QUEUE_ENABLED must be true when EXECUTION_WORKER_ENABLED is true"
+    );
   }
 };
 
