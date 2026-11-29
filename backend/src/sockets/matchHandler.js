@@ -1,10 +1,23 @@
 const Room = require("../models/Room");
 const Notification = require("../models/Notification");
-const activeRooms = require("./roomManager");
 const logger = require("../utils/logger");
 const { executeJS, executePython, executeCPP, executeC } = require("../utils/codeExecutor");
 const { executeWithJudge0 } = require("../utils/judge0Executor");
 const generateRoomId = require("../utils/generateRoomId");
+const { randomUUID } = require("crypto");
+const Submission = require("../models/Submission");
+const {
+  enqueueSubmission,
+  isSubmissionQueueEnabled,
+} = require("../queues/executionQueue");
+const {
+  addSocket,
+  getCode,
+  removeSocket,
+  saveCode,
+} = require("../services/roomStateService");
+const { consumeSubmissionLimit } = require("../services/submissionRateService");
+const { invalidateLeaderboardCaches } = require("../services/cacheService");
 
 /**
  * runLocally — local sandbox fallback when Judge0 is unavailable.
@@ -175,25 +188,10 @@ const registerMatchHandlers = (io, socket) => {
         io.to(roomId).emit("room:timerStarted", { setupExpiresAt: updatedRoom.setupExpiresAt });
       }
 
-      if (!activeRooms.has(roomId)) {
-        activeRooms.set(roomId, {
-          players: new Map(),
-          spectators: new Set(),
-          status: updatedRoom.status,
-          matchWon: false,
-          problemA: updatedRoom.problemA,
-          problemB: updatedRoom.problemB,
-          problem: updatedRoom.problem,
-          submissions: new Map(),
-          playerCodes: new Map(),
-        });
-      }
-
-      const roomState = activeRooms.get(roomId);
-      roomState.players.set(socket.userId.toString(), socket.id);
+      await addSocket(roomId, socket.userId, socket.id);
 
       if (updatedRoom.status === "active") {
-        const savedCode = roomState.playerCodes?.get(socket.userId.toString());
+        const savedCode = await getCode(roomId, socket.userId);
         if (savedCode) {
           socket.emit("battle:restoreCode", { savedCode });
         }
@@ -295,10 +293,6 @@ const registerMatchHandlers = (io, socket) => {
         return socket.emit("error", { message: "Minimum competitors required to start the battle have not joined" });
       }
 
-      if (!activeRooms.has(roomId)) {
-        return socket.emit("error", { message: "Room active state not tracked" });
-      }
-
       const isExpired = room.setupExpiresAt <= new Date();
       const forceStart = force === true || isExpired;
 
@@ -312,11 +306,6 @@ const registerMatchHandlers = (io, socket) => {
           return socket.emit("error", { message: "Both participants must frame their challenges before starting the battle." });
         }
       }
-
-      const roomState = activeRooms.get(roomId);
-      roomState.status = "active";
-      roomState.problemA = room.problemA;
-      roomState.problemB = room.problemB;
 
       let count = 3;
       io.to(roomId).emit("room:countdown", { count });
@@ -426,18 +415,23 @@ const registerMatchHandlers = (io, socket) => {
   socket.on("battle:codeUpdate", async ({ roomId, sourceCode }) => {
     try {
       if (!roomId || typeof sourceCode !== "string") return;
-      if (!activeRooms.has(roomId)) return;
-      const roomState = activeRooms.get(roomId);
-      
-      // Persist the code in-memory on the server
-      if (!roomState.playerCodes) {
-        roomState.playerCodes = new Map();
+      if (
+        Buffer.byteLength(sourceCode, "utf8") >
+        (Number(process.env.MAX_SUBMISSION_CODE_BYTES) || 100000)
+      ) {
+        return socket.emit("battle:submissionError", {
+          message: "Code is too large to synchronize",
+        });
       }
-      roomState.playerCodes.set(socket.userId.toString(), sourceCode);
 
       const room = await Room.findOne({ roomId });
       if (!room || room.status !== "active") return;
       const userIdStr = socket.userId.toString();
+      const isCompetitor = room.players.some(
+        (id) => id.toString() === userIdStr
+      );
+      if (!isCompetitor) return;
+      await saveCode(roomId, socket.userId, sourceCode);
       const inTeamA = room.teamA.some((id) => id.toString() === userIdStr);
       const inTeamB = room.teamB.some((id) => id.toString() === userIdStr);
       let teammateId = null;
@@ -449,22 +443,25 @@ const registerMatchHandlers = (io, socket) => {
       }
 
       if (teammateId) {
-        const teammateSocketId = roomState.players.get(teammateId.toString());
-        if (teammateSocketId) {
-          io.to(teammateSocketId).emit("battle:codeSync", {
-            sourceCode,
-            senderId: userIdStr,
-          });
-        }
+        io.to(teammateId.toString()).emit("battle:codeSync", {
+          sourceCode,
+          senderId: userIdStr,
+        });
       }
     } catch (error) {
       logger.error(`Error in socket battle:codeUpdate: ${error.message}`);
     }
   });
 
-  socket.on("battle:submit", async ({ roomId, sourceCode, language }) => {
+  socket.on("battle:submit", async ({ roomId, sourceCode, language, requestId }) => {
     try {
-      if (!roomId || !sourceCode || !language) {
+      if (
+        !roomId ||
+        typeof sourceCode !== "string" ||
+        !sourceCode ||
+        typeof language !== "string" ||
+        !language
+      ) {
         return socket.emit("error", { message: "Missing submission parameters" });
       }
 
@@ -485,8 +482,113 @@ const registerMatchHandlers = (io, socket) => {
         return socket.emit("error", { message: "You are not registered as a competitor in this match" });
       }
 
-      const isTeamA = room.teamA.some((p) => p._id.toString() === socket.userId.toString());
+      if (Buffer.byteLength(sourceCode, "utf8") > (Number(process.env.MAX_SUBMISSION_CODE_BYTES) || 100000)) {
+        return socket.emit("battle:submissionError", {
+          message: "Submission code is too large",
+        });
+      }
+
+      const isTeamA = room.teamA.some(
+        (player) => player._id.toString() === socket.userId.toString()
+      );
       const targetProblem = isTeamA ? room.problemB : room.problemA;
+      if (!targetProblem?.hiddenTestCases?.length) {
+        return socket.emit("battle:submissionError", {
+          message: "The opposing problem is not ready for evaluation",
+        });
+      }
+      if (
+        targetProblem.allowedLanguages?.length > 0 &&
+        !targetProblem.allowedLanguages.includes(language)
+      ) {
+        return socket.emit("battle:submissionError", {
+          message: "This language is not allowed for the current problem",
+        });
+      }
+
+      if (isSubmissionQueueEnabled()) {
+        const submissionLimit = await consumeSubmissionLimit(socket.userId);
+        if (!submissionLimit.allowed) {
+          return socket.emit("battle:submissionError", {
+            message: "Too many submissions. Please wait before trying again.",
+          });
+        }
+
+        const normalizedRequestId =
+          typeof requestId === "string" && /^[a-zA-Z0-9_-]{1,100}$/.test(requestId)
+            ? requestId
+            : randomUUID();
+        const submission = await Submission.findOneAndUpdate(
+          {
+            roomId,
+            userId: socket.userId,
+            requestId: normalizedRequestId,
+          },
+          {
+            $setOnInsert: {
+              roomId,
+              userId: socket.userId,
+              requestId: normalizedRequestId,
+              sourceCode,
+              language,
+              status: "queued",
+            },
+          },
+          { upsert: true, new: true, setDefaultsOnInsert: true }
+        ).select("+sourceCode");
+
+        if (submission.status === "completed") {
+          if (submission.winnerClaimed) {
+            const completedRoom = await Room.findOne({ roomId })
+              .select("winnerId eloChanges")
+              .lean();
+            return socket.emit("battle:finished", {
+              submissionId: submission._id.toString(),
+              winnerId: completedRoom?.winnerId?.toString(),
+              eloChanges: completedRoom?.eloChanges || {},
+            });
+          }
+
+          if (submission.allPassed) {
+            return socket.emit("battle:submissionError", {
+              submissionId: submission._id.toString(),
+              message: "This battle has already been won by someone else",
+            });
+          }
+
+          return socket.emit("battle:submitResult", {
+            submissionId: submission._id.toString(),
+            success: false,
+            results: submission.results,
+          });
+        }
+
+        if (submission.status === "failed" || submission.status === "cancelled") {
+          return socket.emit("battle:submissionError", {
+            submissionId: submission._id.toString(),
+            message: submission.error || "Submission could not be processed",
+          });
+        }
+
+        try {
+          await enqueueSubmission(submission);
+        } catch (error) {
+          await Submission.findByIdAndUpdate(submission._id, {
+            $set: { status: "failed", error: error.message },
+          });
+          return socket.emit("battle:submissionError", {
+            submissionId: submission._id.toString(),
+            message: error.message,
+          });
+        }
+        socket.emit("battle:submissionQueued", {
+          submissionId: submission._id.toString(),
+          requestId: normalizedRequestId,
+          status: submission.status,
+        });
+        return;
+      }
+
       const testCases = targetProblem.hiddenTestCases;
       const results = [];
       let allPassed = true;
@@ -683,6 +785,7 @@ const registerMatchHandlers = (io, socket) => {
         timestamp: new Date()
       });
       await room.save();
+      await invalidateLeaderboardCaches();
 
 
 
@@ -717,10 +820,7 @@ const registerMatchHandlers = (io, socket) => {
             });
             await winNotif.save();
 
-            const winnerSocketId = activeRooms.get(roomId)?.players?.get(w._id.toString());
-            if (winnerSocketId) {
-              io.to(winnerSocketId).emit("notification:new", { notification: winNotif });
-            }
+            io.to(w._id.toString()).emit("notification:new", { notification: winNotif });
           }
 
           for (const l of losers) {
@@ -735,10 +835,7 @@ const registerMatchHandlers = (io, socket) => {
             });
             await loseNotif.save();
 
-            const loserSocketId = activeRooms.get(roomId)?.players?.get(l._id.toString());
-            if (loserSocketId) {
-              io.to(loserSocketId).emit("notification:new", { notification: loseNotif });
-            }
+            io.to(l._id.toString()).emit("notification:new", { notification: loseNotif });
           }
         } else {
           const winnerUser = room.players.find((p) => p._id.toString() === winnerId.toString());
@@ -756,10 +853,7 @@ const registerMatchHandlers = (io, socket) => {
           });
           await winNotif.save();
 
-          const winnerSocketId = activeRooms.get(roomId)?.players?.get(winnerId.toString());
-          if (winnerSocketId) {
-            io.to(winnerSocketId).emit("notification:new", { notification: winNotif });
-          }
+          io.to(winnerId.toString()).emit("notification:new", { notification: winNotif });
 
           if (loserUser) {
             const loseNotif = new Notification({
@@ -772,10 +866,7 @@ const registerMatchHandlers = (io, socket) => {
             });
             await loseNotif.save();
 
-            const loserSocketId = activeRooms.get(roomId)?.players?.get(loserUser._id.toString());
-            if (loserSocketId) {
-              io.to(loserSocketId).emit("notification:new", { notification: loseNotif });
-            }
+            io.to(loserUser._id.toString()).emit("notification:new", { notification: loseNotif });
           }
         }
       } catch (notifError) {
@@ -786,6 +877,61 @@ const registerMatchHandlers = (io, socket) => {
     } catch (error) {
       logger.error(`Error in socket battle:submit: ${error.message}`);
       socket.emit("error", { message: "Internal submission compiler error occurred" });
+    }
+  });
+
+  socket.on("battle:getSubmissionStatus", async ({ submissionId, requestId, roomId }) => {
+    try {
+      if (!submissionId && (!requestId || !roomId)) return;
+      const submissionQuery = submissionId
+        ? { _id: submissionId, userId: socket.userId }
+        : { requestId, roomId, userId: socket.userId };
+      const submission = await Submission.findOne(submissionQuery);
+      if (!submission) {
+        return socket.emit("battle:submissionError", {
+          submissionId,
+          message: "Submission not found",
+        });
+      }
+      const resolvedSubmissionId = submission._id.toString();
+
+      if (["queued", "processing"].includes(submission.status)) {
+        return socket.emit("battle:submissionQueued", {
+          submissionId: resolvedSubmissionId,
+          requestId: submission.requestId,
+          status: submission.status,
+        });
+      }
+
+      if (["failed", "cancelled"].includes(submission.status)) {
+        return socket.emit("battle:submissionError", {
+          submissionId: resolvedSubmissionId,
+          message: submission.error || "Submission could not be processed",
+        });
+      }
+
+      if (submission.winnerClaimed) {
+        const completedRoom = await Room.findOne({ roomId: submission.roomId })
+          .select("winnerId eloChanges")
+          .lean();
+        return socket.emit("battle:finished", {
+          submissionId: resolvedSubmissionId,
+          winnerId: completedRoom?.winnerId?.toString(),
+          eloChanges: completedRoom?.eloChanges || {},
+        });
+      }
+
+      return socket.emit("battle:submitResult", {
+        submissionId: resolvedSubmissionId,
+        success: false,
+        results: submission.results,
+      });
+    } catch (error) {
+      logger.error(`Error retrieving submission status: ${error.message}`);
+      socket.emit("battle:submissionError", {
+        submissionId,
+        message: "Unable to retrieve submission status",
+      });
     }
   });
 
@@ -813,15 +959,12 @@ const registerMatchHandlers = (io, socket) => {
     }
   });
 
-  socket.on("disconnect", () => {
+  socket.on("disconnect", async () => {
     try {
       const { roomId, userId } = socket;
-      if (roomId && activeRooms.has(roomId)) {
-        const roomState = activeRooms.get(roomId);
-        if (roomState.players.has(userId.toString())) {
-          roomState.players.delete(userId.toString());
-          logger.info(`User ${userId} left Room ${roomId} on socket disconnect`);
-        }
+      if (roomId) {
+        await removeSocket(roomId, userId, socket.id);
+        logger.info(`User ${userId} left Room ${roomId} on socket disconnect`);
       }
     } catch (error) {
       logger.error(`Error in socket disconnect handler: ${error.message}`);

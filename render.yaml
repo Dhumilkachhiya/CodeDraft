@@ -1,13 +1,17 @@
 services:
-  # ── Backend API ──
+  - type: keyvalue
+    name: codedraft-key-value
+    region: oregon
+    plan: free
+    ipAllowList: []
+    maxmemoryPolicy: noeviction
+
   - type: web
-    name: codedraft-backend
-    runtime: node
+    name: codedraft
+    runtime: docker
     region: oregon
     plan: free
     rootDir: backend
-    buildCommand: npm install
-    startCommand: node src/index.js
     envVars:
       - key: NODE_ENV
         value: production
@@ -29,4 +33,19 @@ services:
         value: 5000
       - key: GEMINI_API_KEY
         sync: false
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: codedraft-key-value
+          property: connectionString
+      - key: SUBMISSION_QUEUE_ENABLED
+        value: "true"
+      - key: EXECUTION_WORKER_ENABLED
+        value: "true"
+      - key: EXECUTION_WORKER_CONCURRENCY
+        value: "1"
+      - key: SUBMISSION_JOB_ATTEMPTS
+        value: "3"
+      - key: SUBMISSION_RETRY_DELAY_MS
+        value: "2000"
     healthCheckPath: /api/health

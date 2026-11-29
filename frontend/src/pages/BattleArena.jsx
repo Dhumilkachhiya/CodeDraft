@@ -22,8 +22,14 @@ const CODE_TEMPLATES = {
 function BattleArena() {
   const { roomId } = useParams();
   const navigate = useNavigate();
-  const { user } = useAuth();
+  const { user, isAuthenticated } = useAuth();
   const socket = useSocket();
+
+  useEffect(() => {
+    if (!isAuthenticated) {
+      navigate("/login");
+    }
+  }, [isAuthenticated, navigate]);
 
   const [room, setRoom] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -43,12 +49,21 @@ function BattleArena() {
   const lastTypingEmit = useRef(0);
   const typingTimeoutRefs = useRef({});
   const isRemoteChange = useRef(false);
+  const codeUpdateTimeoutRef = useRef(null);
   const [teammateTyping, setTeammateTyping] = useState(false);
   const teammateTypingTimeoutRef = useRef(null);
   const [userRating, setUserRating] = useState(0);
   const [hasRated, setHasRated] = useState(false);
   const [showAiHelper, setShowAiHelper] = useState(false);
   const [mobileTab, setMobileTab] = useState("description");
+
+  useEffect(() => {
+    return () => {
+      if (codeUpdateTimeoutRef.current) {
+        clearTimeout(codeUpdateTimeoutRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const fetchRoom = async () => {
@@ -73,8 +88,6 @@ function BattleArena() {
 
   useEffect(() => {
     if (!socket || !room) return;
-
-    socket.emit("room:join", { roomId });
 
     socket.on("battle:progress", ({ userId, passedCount, totalCount }) => {
       setPlayerProgress((prev) => ({
@@ -102,6 +115,7 @@ function BattleArena() {
     });
 
     socket.on("battle:submitResult", ({ success, results }) => {
+      sessionStorage.removeItem(`codedraft:submission:${roomId}`);
       toast.dismiss("submit-toast");
       setIsSubmitting(false);
       setConsoleTab("results");
@@ -111,7 +125,29 @@ function BattleArena() {
       }
     });
 
+    socket.on("battle:submissionQueued", ({ submissionId, requestId }) => {
+      if (submissionId || requestId) {
+        sessionStorage.setItem(
+          `codedraft:submission:${roomId}`,
+          JSON.stringify({ submissionId, requestId })
+        );
+      }
+      setIsSubmitting(true);
+      toast.loading("Submission queued for execution...", {
+        id: "submit-toast",
+        duration: Infinity,
+      });
+    });
+
+    socket.on("battle:submissionError", ({ message }) => {
+      sessionStorage.removeItem(`codedraft:submission:${roomId}`);
+      toast.dismiss("submit-toast");
+      setIsSubmitting(false);
+      toast.error(message || "Submission could not be processed");
+    });
+
     socket.on("battle:finished", ({ winnerId, eloChanges }) => {
+      sessionStorage.removeItem(`codedraft:submission:${roomId}`);
       toast.dismiss("submit-toast");
       setIsSubmitting(false);
       setBattleFinishedState({ winnerId, eloChanges });
@@ -129,17 +165,44 @@ function BattleArena() {
       }, 1500);
     });
 
+    socket.on("battle:restoreCode", ({ savedCode }) => {
+      if (savedCode) {
+        setSourceCode(savedCode);
+        toast.success("Restored your code progress.");
+      }
+    });
+
     socket.on("error", ({ message }) => {
       toast.error(message);
       navigate("/dashboard");
     });
 
+    socket.emit("room:join", { roomId });
+    const pendingSubmissionId = sessionStorage.getItem(
+      `codedraft:submission:${roomId}`
+    );
+    if (pendingSubmissionId) {
+      let pendingSubmission = { submissionId: pendingSubmissionId };
+      try {
+        pendingSubmission = JSON.parse(pendingSubmissionId);
+      } catch {
+        pendingSubmission = { submissionId: pendingSubmissionId };
+      }
+      socket.emit("battle:getSubmissionStatus", {
+        ...pendingSubmission,
+        roomId,
+      });
+    }
+
     return () => {
       socket.off("battle:progress");
       socket.off("battle:typing");
       socket.off("battle:submitResult");
+      socket.off("battle:submissionQueued");
+      socket.off("battle:submissionError");
       socket.off("battle:finished");
       socket.off("battle:codeSync");
+      socket.off("battle:restoreCode");
       socket.off("error");
 
       Object.values(typingTimeoutRefs.current).forEach((t) => clearTimeout(t));
@@ -191,8 +254,13 @@ function BattleArena() {
       lastTypingEmit.current = now;
       socket.emit("battle:keystroke", { roomId });
     }
-    if (socket && room?.battleFormat === "2v2") {
-      socket.emit("battle:codeUpdate", { roomId, sourceCode: val });
+    if (socket) {
+      if (codeUpdateTimeoutRef.current) {
+        clearTimeout(codeUpdateTimeoutRef.current);
+      }
+      codeUpdateTimeoutRef.current = setTimeout(() => {
+        socket.emit("battle:codeUpdate", { roomId, sourceCode: val });
+      }, 500);
     }
   };
 
@@ -251,10 +319,16 @@ function BattleArena() {
     setRunResults(null);
     setConsoleTab("results");
     toast.loading("Submitting against hidden test cases...", { id: "submit-toast", duration: 30000 });
+    const requestId = crypto.randomUUID();
+    sessionStorage.setItem(
+      `codedraft:submission:${roomId}`,
+      JSON.stringify({ requestId })
+    );
     socket.emit("battle:submit", {
       roomId,
       sourceCode,
       language: selectedLanguage,
+      requestId,
     });
   };
 
@@ -283,6 +357,8 @@ function BattleArena() {
     navigate(`/room/${roomId}`);
     return null;
   }
+
+  if (!user || !isAuthenticated) return null;
 
   const isCompetitor = room.players.some((p) => p && (p._id || p) === user._id);
 
