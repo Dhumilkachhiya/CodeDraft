@@ -1,15 +1,15 @@
 services:
   - type: keyvalue
     name: codedraft-key-value
-    region: oregon
+    region: virginia
     plan: free
     ipAllowList: []
     maxmemoryPolicy: noeviction
 
   - type: web
-    name: codedraft
+    name: CodeDraft
     runtime: docker
-    region: oregon
+    region: virginia
     plan: free
     rootDir: backend
     envVars:
@@ -44,6 +44,10 @@ services:
         value: "true"
       - key: EXECUTION_WORKER_CONCURRENCY
         value: "1"
+      - key: MAX_SOCKETS_PER_USER
+        value: "5"
+      - key: SOCKET_CONNECTION_TTL_SECONDS
+        value: "90"
       - key: SUBMISSION_JOB_ATTEMPTS
         value: "3"
       - key: SUBMISSION_RETRY_DELAY_MS

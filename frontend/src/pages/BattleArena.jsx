@@ -8,6 +8,7 @@ import Button from "../components/ui/Button";
 import Card from "../components/ui/Card";
 import toast from "react-hot-toast";
 import AICodeConverter from "../components/ui/AICodeConverter";
+import { Clock3, LogOut, Play, Radio, Send, Wifi } from "lucide-react";
 
 const CODE_TEMPLATES = {
   javascript: `// Write your solution here\nfunction solve(input) {\n  \n}`,
@@ -441,28 +442,40 @@ function BattleArena() {
         </div>
       )}
 
-      <header className="border-b border-border-default bg-bg-surface px-6 py-4 flex items-center justify-between z-10">
+      <header className="battle-command-bar relative px-6 py-3 flex items-center justify-between z-10 gap-4">
         <div className="flex items-center gap-4">
-          <span className="text-xl font-extrabold tracking-tight text-primary">
-            CodeDraft <span className="text-text-muted font-normal text-xs">Battle Arena</span>
+          <span className="brand-mark text-lg">
+            CodeDraft <span className="text-text-muted font-normal text-xs hidden sm:inline">Battle Arena</span>
           </span>
           <div className="h-4 w-px bg-border-default" />
-          <div className="px-3 py-1 rounded bg-bg-elevated border border-border-default text-xs font-mono">
-            Room ID: {roomId}
+          <div className="px-3 py-1 rounded-md bg-bg-elevated border border-border-default text-xs font-mono hidden md:block">
+            {roomId}
           </div>
         </div>
 
-        <div className="flex items-center gap-6">
+        <div className="hidden lg:flex items-center gap-3 text-xs font-mono">
+          <span className="text-team-a font-bold">{user.username}</span>
+          <span className="text-text-muted">VS</span>
+          <span className="text-team-b font-bold">{opponentUser?.username || "Opponent"}</span>
+          <span className="inline-flex items-center gap-1.5 text-success ml-2"><Wifi size={13} /> Live</span>
+        </div>
+
+        <div className="flex items-center gap-4">
+          {isSubmitting && (
+            <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-md border border-primary/30 bg-primary-muted text-primary text-xs font-semibold">
+              <Radio size={13} className="animate-pulse" /> Execution queued
+            </div>
+          )}
           <div className="flex flex-col items-end">
-            <span className="text-[10px] text-text-muted uppercase tracking-wider font-mono">
-              Time Remaining
+            <span className="text-[10px] text-text-muted uppercase font-mono flex items-center gap-1">
+              <Clock3 size={11} /> Remaining
             </span>
             <span className="text-xl font-bold font-mono text-secondary animate-pulse">
               {timeRemaining || "--:--"}
             </span>
           </div>
           <Button variant="ghost" size="sm" onClick={() => navigate("/dashboard")}>
-            Quit Battle
+            <LogOut size={15} /> <span className="hidden sm:inline">Quit</span>
           </Button>
         </div>
       </header>
@@ -681,15 +694,15 @@ function BattleArena() {
                         Tests will run against all visible examples listed on the left panel.
                       </div>
                       <Button size="sm" onClick={handleRunCode} disabled={isRunning || isSubmitting}>
-                        {isRunning ? "Executing Run..." : "Run Example Tests"}
+                        <Play size={15} /> {isRunning ? "Executing..." : "Run tests"}
                       </Button>
                       <Button
                         size="sm"
                         onClick={handleSubmitCode}
                         disabled={isRunning || isSubmitting}
                         style={{
-                          background: isSubmitting ? undefined : "linear-gradient(135deg, #7e5dbd, #9478cc)",
-                          color: "#fff",
+                          background: isSubmitting ? undefined : "#34d399",
+                          color: "#07110d",
                           fontWeight: 700,
                         }}
                       >
@@ -698,7 +711,7 @@ function BattleArena() {
                             <span style={{ width: 10, height: 10, border: "2px solid rgba(255,255,255,0.3)", borderTopColor: "#fff", borderRadius: "50%", display: "inline-block", animation: "spin 0.8s linear infinite" }} />
                             Submitting...
                           </span>
-                        ) : "🚀 Submit Answer"}
+                        ) : <><Send size={15} /> Submit answer</>}
                       </Button>
                     </div>
                   )}

@@ -7,8 +7,8 @@ const PAGE = {
   minHeight: "100vh",
   display: "flex",
   flexDirection: "column",
-  backgroundColor: "#120b22",
-  color: "#eee8f5",
+  backgroundColor: "#0d1117",
+  color: "#f4f7fb",
   fontFamily: "Inter, sans-serif",
 };
 
@@ -17,9 +17,9 @@ const NAV = {
   alignItems: "center",
   justifyContent: "space-between",
   padding: "16px 32px",
-  borderBottom: "1px solid #2a1845",
+  borderBottom: "1px solid #27313d",
   backdropFilter: "blur(12px)",
-  backgroundColor: "rgba(13,8,24,0.85)",
+  backgroundColor: "rgba(9,12,16,0.85)",
   position: "sticky",
   top: 0,
   zIndex: 50,
@@ -28,7 +28,7 @@ const NAV = {
 const LOGO = {
   fontSize: "20px",
   fontWeight: 800,
-  background: "linear-gradient(135deg,#7e5dbd,#d4a053)",
+  background: "linear-gradient(135deg,#34d399,#f59e0b)",
   WebkitBackgroundClip: "text",
   WebkitTextFillColor: "transparent",
 };
@@ -45,8 +45,8 @@ const MAIN = {
 };
 
 const CARD = {
-  backgroundColor: "#1a1030",
-  border: "1px solid #2a1845",
+  backgroundColor: "#11161d",
+  border: "1px solid #27313d",
   borderRadius: "12px",
   padding: "24px",
 };
@@ -62,13 +62,13 @@ const PLAYER_CARD = {
 const PLAYER_NAME = {
   fontSize: "16px",
   fontWeight: 700,
-  color: "#eee8f5",
+  color: "#f4f7fb",
 };
 
 const TRACK = {
   height: "8px",
   borderRadius: "4px",
-  backgroundColor: "#2a1845",
+  backgroundColor: "#27313d",
   overflow: "hidden",
   marginTop: "4px",
 };
@@ -78,8 +78,8 @@ const FILL = (pct, isWinner) => ({
   borderRadius: "4px",
   width: `${pct}%`,
   background: isWinner
-    ? "linear-gradient(90deg,#5db885,#d4a053)"
-    : "linear-gradient(90deg,#7e5dbd,#d4a053)",
+    ? "linear-gradient(90deg,#34d399,#f59e0b)"
+    : "linear-gradient(90deg,#34d399,#f59e0b)",
   transition: "width 0.4s ease",
 });
 
@@ -101,23 +101,23 @@ const EVENT_ITEM = (type) => ({
   fontFamily: "JetBrains Mono, monospace",
   backgroundColor:
     type === "match_finished"
-      ? "rgba(93,184,133,0.12)"
+      ? "rgba(52,211,153,0.12)"
       : type === "submission_attempt"
-      ? "rgba(126,93,189,0.12)"
-      : "rgba(42,24,69,0.6)",
+      ? "rgba(52,211,153,0.12)"
+      : "rgba(39,49,61,0.6)",
   color:
     type === "match_finished"
-      ? "#5db885"
+      ? "#34d399"
       : type === "submission_attempt"
-      ? "#b49fdb"
-      : "#a99bc2",
+      ? "#a7f3d0"
+      : "#a8b3c3",
   border: "1px solid transparent",
   borderColor:
     type === "match_finished"
-      ? "rgba(93,184,133,0.3)"
+      ? "rgba(52,211,153,0.3)"
       : type === "submission_attempt"
-      ? "rgba(126,93,189,0.3)"
-      : "#2a1845",
+      ? "rgba(52,211,153,0.3)"
+      : "#27313d",
 });
 
 const SCRUBBER_WRAP = {
@@ -135,9 +135,9 @@ const SPEED_BTN = (active) => ({
   fontFamily: "JetBrains Mono, monospace",
   cursor: "pointer",
   border: "1px solid",
-  borderColor: active ? "#7e5dbd" : "#2a1845",
-  backgroundColor: active ? "rgba(126,93,189,0.15)" : "transparent",
-  color: active ? "#b49fdb" : "#7a6b94",
+  borderColor: active ? "#34d399" : "#27313d",
+  backgroundColor: active ? "rgba(52,211,153,0.15)" : "transparent",
+  color: active ? "#a7f3d0" : "#687386",
   transition: "all 0.15s",
 });
 
@@ -148,10 +148,10 @@ const CTRL_BTN = {
   width: "36px",
   height: "36px",
   borderRadius: "8px",
-  border: "1px solid #2a1845",
-  backgroundColor: "#1a1030",
+  border: "1px solid #27313d",
+  backgroundColor: "#11161d",
   cursor: "pointer",
-  color: "#eee8f5",
+  color: "#f4f7fb",
   transition: "background 0.15s",
 };
 
@@ -324,7 +324,7 @@ function MatchReplay() {
     return (
       <div style={{ ...PAGE, alignItems: "center", justifyContent: "center", gap: "12px" }}>
         <div style={{ fontSize: "24px" }}>⏳</div>
-        <div style={{ color: "#a99bc2", fontFamily: "JetBrains Mono, monospace", fontSize: "13px" }}>
+        <div style={{ color: "#a8b3c3", fontFamily: "JetBrains Mono, monospace", fontSize: "13px" }}>
           Loading match replay...
         </div>
       </div>
@@ -351,7 +351,7 @@ function MatchReplay() {
             style={{
               background: "none",
               border: "none",
-              color: "#a99bc2",
+              color: "#a8b3c3",
               cursor: "pointer",
               fontSize: "13px",
               display: "flex",
@@ -361,18 +361,18 @@ function MatchReplay() {
           >
             ← Dashboard
           </button>
-          <span style={{ color: "#2a1845" }}>|</span>
+          <span style={{ color: "#27313d" }}>|</span>
           <span style={LOGO}>Match Replay</span>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: "16px", fontSize: "13px", color: "#7a6b94", flexWrap: "wrap" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "16px", fontSize: "13px", color: "#687386", flexWrap: "wrap" }}>
           {problem?.title && (
-            <span style={{ color: "#a99bc2" }}>{problem.title}</span>
+            <span style={{ color: "#a8b3c3" }}>{problem.title}</span>
           )}
           {durationSec !== null && (
             <span
               style={{
                 fontFamily: "JetBrains Mono, monospace",
-                backgroundColor: "#2a1845",
+                backgroundColor: "#27313d",
                 padding: "2px 8px",
                 borderRadius: "6px",
               }}
@@ -402,21 +402,21 @@ function MatchReplay() {
                           width: "32px",
                           height: "32px",
                           borderRadius: "50%",
-                          backgroundColor: "rgba(126,93,189,0.15)",
-                          border: "1px solid rgba(126,93,189,0.4)",
+                          backgroundColor: "rgba(52,211,153,0.15)",
+                          border: "1px solid rgba(52,211,153,0.4)",
                           display: "flex",
                           alignItems: "center",
                           justifyContent: "center",
                           fontSize: "11px",
                           fontWeight: 700,
-                          color: "#b49fdb",
+                          color: "#a7f3d0",
                         }}
                       >
                         {player.avatar || player.username?.slice(0, 2).toUpperCase()}
                       </div>
                       <div>
                         <div style={PLAYER_NAME}>{player.username}</div>
-                        <div style={{ fontSize: "11px", color: "#7a6b94" }}>ELO {player.eloRating}</div>
+                        <div style={{ fontSize: "11px", color: "#687386" }}>ELO {player.eloRating}</div>
                       </div>
                     </div>
                     <div style={{ textAlign: "right" }}>
@@ -425,10 +425,10 @@ function MatchReplay() {
                           style={{
                             fontSize: "10px",
                             fontWeight: 700,
-                            color: "#5db885",
+                            color: "#34d399",
                             textTransform: "uppercase",
                             letterSpacing: "0.08em",
-                            backgroundColor: "rgba(93,184,133,0.1)",
+                            backgroundColor: "rgba(52,211,153,0.1)",
                             padding: "2px 8px",
                             borderRadius: "4px",
                           }}
@@ -442,7 +442,7 @@ function MatchReplay() {
                             fontSize: "13px",
                             fontWeight: 700,
                             fontFamily: "JetBrains Mono, monospace",
-                            color: eloDelta >= 0 ? "#5db885" : "#c75c4a",
+                            color: eloDelta >= 0 ? "#34d399" : "#fb7185",
                             marginTop: "4px",
                           }}
                         >
@@ -458,7 +458,7 @@ function MatchReplay() {
                         display: "flex",
                         justifyContent: "space-between",
                         fontSize: "12px",
-                        color: "#7a6b94",
+                        color: "#687386",
                         marginBottom: "4px",
                         fontFamily: "JetBrains Mono, monospace",
                       }}
@@ -476,7 +476,7 @@ function MatchReplay() {
                   <div
                     style={{
                       fontSize: "11px",
-                      color: "#7a6b94",
+                      color: "#687386",
                       fontFamily: "JetBrains Mono, monospace",
                     }}
                   >
@@ -492,17 +492,17 @@ function MatchReplay() {
               style={{
                 fontSize: "11px",
                 fontWeight: 700,
-                color: "#7a6b94",
+                color: "#687386",
                 textTransform: "uppercase",
                 letterSpacing: "0.08em",
                 paddingBottom: "8px",
-                borderBottom: "1px solid #2a1845",
+                borderBottom: "1px solid #27313d",
               }}
             >
               Event Log
             </div>
             {visibleEvents.length === 0 && (
-              <div style={{ fontSize: "12px", color: "#7a6b94", textAlign: "center", padding: "16px 0" }}>
+              <div style={{ fontSize: "12px", color: "#687386", textAlign: "center", padding: "16px 0" }}>
                 Press play to start replay
               </div>
             )}
@@ -526,7 +526,7 @@ function MatchReplay() {
               </button>
               <button
                 onClick={handlePlayPause}
-                style={{ ...CTRL_BTN, backgroundColor: isPlaying ? "rgba(126,93,189,0.2)" : "#1a1030", width: "44px", height: "44px", fontSize: "16px" }}
+                style={{ ...CTRL_BTN, backgroundColor: isPlaying ? "rgba(52,211,153,0.2)" : "#11161d", width: "44px", height: "44px", fontSize: "16px" }}
               >
                 {isPlaying ? "⏸" : "▶"}
               </button>
@@ -536,14 +536,14 @@ function MatchReplay() {
               style={{
                 fontSize: "12px",
                 fontFamily: "JetBrains Mono, monospace",
-                color: "#7a6b94",
+                color: "#687386",
               }}
             >
               Event {Math.min(currentIndex + 1, totalEvents)} / {totalEvents}
             </div>
 
             <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-              <span style={{ fontSize: "11px", color: "#7a6b94", marginRight: "4px" }}>Speed</span>
+              <span style={{ fontSize: "11px", color: "#687386", marginRight: "4px" }}>Speed</span>
               {[1, 2, 4].map((s) => (
                 <button
                   key={s}
@@ -564,7 +564,7 @@ function MatchReplay() {
             onChange={handleScrub}
             style={{
               width: "100%",
-              accentColor: "#7e5dbd",
+              accentColor: "#34d399",
               cursor: "pointer",
               height: "6px",
             }}
