@@ -18,10 +18,12 @@ The services run on Render's free tier, so the first request after inactivity ma
 - **1v1 and 2v2 battles:** Players join with a six-character room code and race to pass the opposing side's hidden tests.
 - **Real-time collaboration:** Socket.IO powers room presence, team updates, countdowns, typing indicators, progress, language updates, and match completion.
 - **2v2 teammate code sync:** Full code updates are debounced by 500 ms and routed only to the sender's teammate; typing events are throttled to once per second.
-- **Reconnect restoration:** The latest in-memory code snapshot is restored when a participant reconnects to an active battle.
+- **Reconnect restoration:** The latest code snapshot is restored when a participant reconnects to an active battle.
 - **Judge0-first execution:** JavaScript, Python, C++, Java, Go, Rust, and C are mapped to Judge0 language IDs.
 - **Guarded local fallback:** When Judge0 is unavailable, JavaScript, Python, C++, and C can use locally installed runtimes. JavaScript fallback is refused when the required Node permission mode is unavailable.
 - **Concurrency-safe winner claim:** A conditional atomic MongoDB update allows only one correct submission to transition a room from `active` to `finished`.
+- **Redis-backed scale-out state:** When Redis is configured, Socket.IO events, multi-tab presence, reconnect code snapshots, leaderboard caches, and submission rate limits are shared across backend instances.
+- **BullMQ execution pipeline:** Feature-gated submission jobs are queued in Redis, retried with exponential backoff, protected by queue-depth limits, and recovered from MongoDB after a queue restart.
 - **ELO rankings:** Users start at 1000 ELO. Match results use a K-factor of 32, update player statistics, and retain recent ELO history.
 - **Profiles and leaderboards:** Global and college-filtered leaderboards, academic profiles, avatars, public profiles, and match history.
 - **Friends and notifications:** Friend requests, battle invitations, challenge notifications, match-result notifications, and read/unread state.
@@ -56,19 +58,26 @@ ELO, statistics, history, events, and notifications are updated
 React 19 + Vite 8 + Monaco Editor
         | HTTPS REST + Socket.IO
         v
-Node.js 22 + Express + Socket.IO
-   |            |             |
-MongoDB       Judge0      Local fallback
-durable data  primary     Node/Python/GCC/G++
+Node.js 22 + Express + Socket.IO instances
+   |              |                   |
+MongoDB         Redis              BullMQ
+durable data    shared state       pending submissions
+                   |                   |
+          Socket.IO adapter       integrated or separate worker
+                                      |
+                              Judge0 -> local fallback
 ```
 
 ### State Ownership
 
 - **MongoDB:** Durable users, rooms, teams, problems, winner, ELO changes, event history, notifications, and invalidated tokens.
-- **`activeRooms` Map:** Process-local user-to-socket mappings and latest code snapshots used for fast real-time routing.
+- **Redis:** Shared socket presence, multiple socket IDs per user, expiring code snapshots, leaderboard cache generations, distributed submission limits, and BullMQ jobs.
+- **In-memory fallback:** Room presence, code snapshots, and leaderboard caching continue to work with one backend process when Redis is not configured.
 - **React state:** Current editor, timer, progress, typing, and page state for one browser tab.
 
-MongoDB is the source of truth. Socket events and `activeRooms` are temporary real-time mechanisms.
+MongoDB is the durable source of truth. Redis contains temporary shared state and queued work, while Socket.IO transports live events. Unfinished submission documents retain the source code needed to recreate BullMQ jobs if the free Key Value instance restarts and loses its in-memory queue.
+
+The browser uses WebSocket transport directly, allowing Socket.IO connections to be distributed across instances without long-polling session affinity.
 
 ## Real-Time Event Model
 
@@ -84,8 +93,9 @@ The backend handles these main client-origin events:
 | `battle:keystroke` | Share lightweight typing activity |
 | `battle:codeUpdate` | Save and send code only to a 2v2 teammate |
 | `battle:submit` | Execute hidden tests and attempt to claim victory |
+| `battle:getSubmissionStatus` | Restore queued, processing, completed, or failed submission state after reconnecting |
 
-Important server events include `room:playerJoined`, `room:teamUpdated`, `room:countdown`, `room:ready`, `battle:codeSync`, `battle:restoreCode`, `battle:submitResult`, `battle:finished`, and `notification:new`.
+Important server events include `room:playerJoined`, `room:teamUpdated`, `room:countdown`, `room:ready`, `battle:codeSync`, `battle:restoreCode`, `battle:submissionQueued`, `battle:submissionError`, `battle:submitResult`, `battle:finished`, and `notification:new`.
 
 ## Execution Model
 
@@ -135,6 +145,8 @@ C and C++ compilation have a separate 15-second timeout. Local execution uses un
 - Node.js 22
 - Express 4
 - Socket.IO 4
+- Redis and the Socket.IO Redis Adapter
+- BullMQ execution queues and workers
 - MongoDB with Mongoose 8
 - Judge0 through RapidAPI
 - JSON Web Tokens and bcrypt
@@ -160,7 +172,10 @@ CodeDraft/
 |       |-- middleware/
 |       |-- models/
 |       |-- routes/
+|       |-- queues/
+|       |-- services/
 |       |-- sockets/
+|       |-- workers/
 |       `-- utils/
 |-- frontend/
 |   |-- package.json
@@ -170,6 +185,7 @@ CodeDraft/
 |       |-- pages/
 |       `-- services/
 |-- render.yaml
+|-- docker-compose.yml
 |-- nginx.conf
 `-- README.md
 ```
@@ -181,6 +197,7 @@ CodeDraft/
 - Node.js 22 or a compatible current Node release
 - npm
 - MongoDB connection string
+- Redis when testing multi-instance state or queued execution
 - Judge0 RapidAPI credentials for remote execution
 - Python 3, GCC, and G++ only when testing local fallback outside Docker
 
@@ -206,6 +223,11 @@ JUDGE0_API_KEY=your_rapidapi_key
 JUDGE0_BASE_URL=https://judge0-ce.p.rapidapi.com
 JUDGE0_TIMEOUT_MS=5000
 GEMINI_API_KEY=optional_for_ai_features
+REDIS_URL=redis://localhost:6379
+MAX_SOCKETS_PER_USER=5
+SOCKET_CONNECTION_TTL_SECONDS=90
+SUBMISSION_QUEUE_ENABLED=true
+EXECUTION_WORKER_ENABLED=false
 ```
 
 `PORT`, `MONGODB_URI`, `JWT_SECRET`, `JWT_EXPIRES_IN`, and `CLIENT_URL` are validated at backend startup. Judge0 and Gemini variables are needed for their respective external integrations.
@@ -237,20 +259,28 @@ docker build -t codedraft-backend ./backend
 docker run --env-file ./backend/.env -p 5000:5000 codedraft-backend
 ```
 
-`render.yaml` deploys the backend as a Docker web service and configures `/api/health` as its health-check path. The frontend is built separately as static Vite assets.
+For the Redis and BullMQ architecture, Docker Compose starts Redis, the API backend, and a separate execution worker. The backend keeps `EXECUTION_WORKER_ENABLED=false` because the Compose worker runs `npm run worker` independently:
+
+```bash
+docker compose up --build
+```
+
+`render.yaml` mirrors the live Virginia deployment with one free Render Key Value instance and one free Docker backend web service. Render injects the private `REDIS_URL`, enables BullMQ, and sets `EXECUTION_WORKER_ENABLED=true`, so one worker runs inside the backend process without requiring a paid Background Worker. Its concurrency is intentionally `1` because code execution shares the free web service's CPU and memory with Express and Socket.IO. The Key Value instance uses `noeviction`, which BullMQ requires so queued jobs are never silently removed to free memory.
+
+The frontend remains a separate Render static site. After linking the repository as a Render Blueprint, `/api/health` reports Redis connectivity and whether the integrated execution worker is running.
 
 ## Current Limitations and Scaling Direction
 
-- `activeRooms` is process-local, disappears on restart, and is not shared across backend replicas.
-- The current user-to-socket mapping stores one socket ID per user, so multiple battle tabs can overwrite the direct mapping.
+- Redis and BullMQ remain feature-gated and are inactive unless `REDIS_URL` and `SUBMISSION_QUEUE_ENABLED=true` are configured.
+- Render's free Key Value plan has no disk persistence. MongoDB-backed startup recovery recreates unfinished submission jobs, but temporary room presence, code snapshots, and cached leaderboards reset when Key Value restarts.
+- The free Render deployment has one API process and one integrated worker with concurrency `1`; it improves reliability and demonstrates queueing, but it does not add CPU capacity or independent horizontal scaling.
 - Local execution shares resources with the backend container and is not equivalent to a hardened multi-tenant sandbox.
 - Python, C, and C++ local fallback do not currently have explicit per-job OS memory or network isolation.
 - Winner selection is atomic, but Room/User ELO updates and notifications are not yet one cross-document transaction.
-- Submission work is performed inside socket handlers rather than through a durable queue.
-- Socket submission events do not yet have a distributed per-user execution limit; the defined execution limiter is not attached to this path.
+- BullMQ provides at-least-once processing, while MongoDB submission IDs and the atomic room transition protect against duplicate logical winners.
 - Replay data exists in the Room event timeline, but a complete replay route/view is not part of the current routed application.
 
-For horizontal scale, the next architecture would use a Socket.IO Redis adapter, Redis-backed presence and code snapshots, distributed rate limiting, a durable submission queue such as BullMQ, and independently scalable isolated execution workers.
+For a paid production rollout, set `EXECUTION_WORKER_ENABLED=false` on API services and deploy `npm run worker` as one or more separate Background Worker instances backed by persistent Key Value. That restores independent API/worker scaling and fault isolation, together with monitoring and stronger isolated execution infrastructure.
 
 ## API Groups
 
