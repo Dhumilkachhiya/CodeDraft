@@ -22,13 +22,18 @@ test(
       setCached,
     } = require("../src/services/cacheService");
     const { consumeSubmissionLimit } = require("../src/services/submissionRateService");
+    const {
+      registerSocketConnection,
+      removeSocketConnection,
+    } = require("../src/services/socketConnectionService");
 
     await connectRedis();
+    const redis = getRedisClient();
+    await redis.del("user:redis-socket-user:sockets");
     await addSocket("RED123", "redis-user", "socket-a");
     await addSocket("RED123", "redis-user", "socket-b");
     await saveCode("RED123", "redis-user", "return 42");
 
-    const redis = getRedisClient();
     assert.equal(
       await redis.sCard("room:RED123:user:redis-user:sockets"),
       2
@@ -50,6 +55,22 @@ test(
     assert.equal(secondLimit.allowed, true);
     assert.equal(thirdLimit.allowed, false);
 
+    for (let index = 1; index <= 5; index += 1) {
+      assert.equal(
+        await registerSocketConnection("redis-socket-user", `socket-${index}`),
+        true
+      );
+    }
+    assert.equal(
+      await registerSocketConnection("redis-socket-user", "socket-6"),
+      false
+    );
+    await removeSocketConnection("redis-socket-user", "socket-1");
+    assert.equal(
+      await registerSocketConnection("redis-socket-user", "socket-6"),
+      true
+    );
+
     await removeSocket("RED123", "redis-user", "socket-a");
     assert.equal(
       await redis.sCard("room:RED123:user:redis-user:sockets"),
@@ -59,6 +80,7 @@ test(
     await deleteRoomState("RED123");
     const rateKeys = await redis.keys("rate:submission:redis-rate-user:*");
     if (rateKeys.length > 0) await redis.del(rateKeys);
+    await redis.del("user:redis-socket-user:sockets");
     await closeRedis();
   }
 );
